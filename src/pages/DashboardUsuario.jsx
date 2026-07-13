@@ -1,12 +1,19 @@
 import Navbar from "../components/Navbar";
 
-const DashboardUsuario = ({ alRegresar, datosFinanzas }) => {
+const DashboardUsuario = ({ alRegresar, datosFinanzas = {} }) => {
+  // Aseguramos que existan valores numéricos por defecto si el estado viene incompleto del login
+  const totalPrestamo = Number(datosFinanzas.totalPrestamo) || 0;
+  const totalAbonado = Number(datosFinanzas.totalAbonado) || 0;
+  const cuotasPagadas = datosFinanzas.cuotasPagadas || 0;
+  const totalCuotas = datosFinanzas.totalCuotas || 0;
+  const proximoVencimiento = datosFinanzas.proximoVencimiento || "N/A - Sin Deuda";
+  const historial = Array.isArray(datosFinanzas.historial) ? datosFinanzas.historial : [];
 
-  const pendiente = datosFinanzas.totalPrestamo - datosFinanzas.totalAbonado;
+  const pendiente = Math.max(totalPrestamo - totalAbonado, 0);
   
   // Evitamos división por cero si el usuario no tiene préstamo activo aún
-  const porcentajePagado = datosFinanzas.totalPrestamo > 0 
-    ? (datosFinanzas.totalAbonado / datosFinanzas.totalPrestamo) * 100 
+  const porcentajePagado = totalPrestamo > 0 
+    ? (totalAbonado / totalPrestamo) * 100 
     : 0;
 
   return (
@@ -66,16 +73,16 @@ const DashboardUsuario = ({ alRegresar, datosFinanzas }) => {
 
           {/* Tarjeta Principal de Resumen */}
           <div className="bg-white rounded-2xl shadow-2xl overflow-hidden border border-slate-200">
-            {/* Cabecera unificada con el gradiente exacto de Usuario.jsx */}
+            {/* Cabecera unificada con el gradiente exacto */}
             <div className="bg-gradient-to-r from-emerald-700 to-slate-900 p-8 text-white">
               <div className="grid grid-cols-1 md:grid-cols-3 gap-8">
                 <div>
                   <p className="text-emerald-300 text-xs font-bold uppercase font-mono">Total del Crédito</p>
-                  <p className="text-3xl font-black">${datosFinanzas.totalPrestamo.toLocaleString()}</p>
+                  <p className="text-3xl font-black">${totalPrestamo.toLocaleString()}</p>
                 </div>
                 <div>
                   <p className="text-emerald-400 text-xs font-bold uppercase font-mono">Total Abonado</p>
-                  <p className="text-3xl font-black text-emerald-400">${datosFinanzas.totalAbonado.toLocaleString()}</p>
+                  <p className="text-3xl font-black text-emerald-400">${totalAbonado.toLocaleString()}</p>
                 </div>
                 <div>
                   <p className="text-rose-400 text-xs font-bold uppercase font-mono">Saldo Pendiente</p>
@@ -110,11 +117,11 @@ const DashboardUsuario = ({ alRegresar, datosFinanzas }) => {
               <div className="space-y-4">
                 <div className="bg-slate-50 p-4 rounded-2xl border border-slate-100">
                   <p className="text-slate-400 text-[10px] font-bold uppercase font-mono">Cuotas Pagadas</p>
-                  <p className="text-xl font-bold text-slate-800">{datosFinanzas.cuotasPagadas} / {datosFinanzas.totalCuotas}</p>
+                  <p className="text-xl font-bold text-slate-800">{cuotasPagadas} / {totalCuotas}</p>
                 </div>
                 <div className="bg-emerald-50/60 p-4 rounded-2xl border border-emerald-100">
                   <p className="text-emerald-700 text-[10px] font-bold uppercase font-mono">Próximo Pago</p>
-                  <p className="text-xl font-bold text-slate-800">{datosFinanzas.proximoVencimiento}</p>
+                  <p className="text-xl font-bold text-slate-800">{proximoVencimiento}</p>
                 </div>
               </div>
 
@@ -135,12 +142,12 @@ const DashboardUsuario = ({ alRegresar, datosFinanzas }) => {
                       </tr>
                     </thead>
                     <tbody className="text-sm">
-                      {datosFinanzas.historial.length > 0 ? (
-                        datosFinanzas.historial.map((pago) => (
-                          <tr key={pago.id} className="border-b border-slate-50 hover:bg-slate-50 transition-colors">
+                      {historial.length > 0 ? (
+                        historial.map((pago) => (
+                          <tr key={pago.id || pago.fecha} className="border-b border-slate-50 hover:bg-slate-50 transition-colors">
                             <td className="py-4 font-medium text-slate-600 font-mono text-xs">{pago.fecha}</td>
-                            <td className="py-4 font-bold text-slate-900">${pago.monto}</td>
-                            <td className="py-4 text-slate-500 text-xs font-mono">{pago.metodo}</td>
+                            <td className="py-4 font-bold text-slate-900">${Number(pago.monto).toLocaleString()}</td>
+                            <td className="py-4 text-slate-500 text-xs font-mono">{pago.metodo || "Transferencia"}</td>
                             <td className="py-4 text-right">
                               <span className="bg-emerald-50 text-emerald-700 border border-emerald-200 px-2.5 py-0.5 rounded-full text-[10px] font-bold">
                                 EXITOSO
@@ -151,7 +158,7 @@ const DashboardUsuario = ({ alRegresar, datosFinanzas }) => {
                       ) : (
                         <tr>
                           <td colSpan="4" className="py-8 text-center text-slate-400 font-medium font-mono text-xs">
-                            Aún no hay transacciones registradas.
+                            Aún no hay transacciones registradas para esta cuenta.
                           </td>
                         </tr>
                       )}

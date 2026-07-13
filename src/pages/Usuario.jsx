@@ -1,9 +1,11 @@
 import { useState, useEffect } from "react";
+import { supabase } from "../supabaseClient";
 import Navbar from "../components/Navbar";
 
-const Usuario = ({ alIrADashboard, datosUsuario, alProcesarSolicitud }) => {
+const Usuario = ({ alIrADashboard, datosUsuario, alProcesarSolicitud, onLogout }) => {
   // Manejo de flujo de vistas: 'panel' | 'formulario' | 'contrato'
   const [vistaActual, setVistaActual] = useState('panel');
+  const [loading, setLoading] = useState(false);
 
   // Estados para capturar los datos detallados del nuevo préstamo
   const [montoSolicitado, setMontoSolicitado] = useState("");
@@ -14,22 +16,24 @@ const Usuario = ({ alIrADashboard, datosUsuario, alProcesarSolicitud }) => {
   const [valorEstimado, setValorEstimado] = useState("");
   const [imagenes, setImagenes] = useState([]);
   
-  // Estado para los Términos y Servicios
+  // Estado para los Términos y Servicios y Firma
   const [aceptaTerminos, setAceptaTerminos] = useState(false);
   const [firmaDigital, setFirmaDigital] = useState("");
 
-  // Datos laborales simulados integrados para el contrato (Inmutables)
-  const puestoEmpleado = datosUsuario?.puesto || "Analista de Sistemas";
-  const salarioEmpleado = datosUsuario?.salario || 850;
-  const antiguedadEmpleado = datosUsuario?.antiguedad || 3;
+  // Datos laborales y de identidad dinámicos cargados desde las credenciales autenticadas
+  const puestoEmpleado = datosUsuario?.cargo_empleado || datosUsuario?.puesto || "Analista de Sistemas";
+  const salarioEmpleado = parseFloat(datosUsuario?.salario || 1250.00);
+  const antiguedadEmpleado = parseFloat(datosUsuario?.anos_trabajados || datosUsuario?.antiguedad || 1);
+  const nombreUsuario = datosUsuario?.nombre_completo || datosUsuario?.nombre || "Colaborador POE";
+  const cedulaUsuario = datosUsuario?.cedula || datosUsuario?.codigoCliente || "V-00000000";
 
-  // LÓGICA DE VALIDACIÓN: Controla el color del botón indicador en tiempo real
+  // LÓGICA DE VALIDACIÓN EN TIEMPO REAL: Controla el color del botón indicador
   const esMontoValido = montoSolicitado && Number(montoSolicitado) > 0;
-  const esMotivoValido = motivo && motivo.trim().length >= 10;
+  const esMotivoValido = motivo && motivo.trim().length >= 5;
   const esObjetoValido = objetoEmpeño && objetoEmpeño.trim().length >= 3 && Number(valorEstimado) > 0;
   const esFormularioValido = esMontoValido && esMotivoValido && esObjetoValido && aceptaTerminos;
 
-  // Limpieza de URLs creadas para evitar fugas de memoria
+  // Limpieza de URLs creadas para evitar fugas de memoria en el navegador
   const limpiarFormulario = () => {
     imagenes.forEach((url) => URL.revokeObjectURL(url));
     setImagenes([]);
@@ -51,11 +55,13 @@ const Usuario = ({ alIrADashboard, datosUsuario, alProcesarSolicitud }) => {
 
   // Manejador para previsualizar las fotos cargadas
   const handleCambioImagenes = (e) => {
-    const archivos = Array.from(e.target.files);
-    const urlsPrevisualizacion = archivos.map((archivo) =>
-      URL.createObjectURL(archivo),
-    );
-    setImagenes((prev) => [...prev, ...urlsPrevisualizacion]);
+    if (e.target.files) {
+      const archivos = Array.from(e.target.files);
+      const urlsPrevisualizacion = archivos.map((archivo) =>
+        URL.createObjectURL(archivo)
+      );
+      setImagenes((prev) => [...prev, ...urlsPrevisualizacion]);
+    }
   };
 
   const handleAvanzarContrato = (e) => {
@@ -65,25 +71,74 @@ const Usuario = ({ alIrADashboard, datosUsuario, alProcesarSolicitud }) => {
     }
   };
 
-  const handleFirmarYEnviar = () => {
-    // Enviamos los datos consolidados al componente padre
-    alProcesarSolicitud({
-      montoSolicitado,
-      cuotas,
-      motivo,
-      objetoEmpeño,
-      estadoObjeto,
-      valorEstimado,
-      puesto: puestoEmpleado,
-      salarioMensual: salarioEmpleado,
-      firmaUsuario: firmaDigital
-    });
+  // ================= ENVÍO BLINDADO A SUPABASE =================
+  const handleFirmarYEnviar = async () => {
+    if (!firmaDigital || firmaDigital.trim().length < 3) {
+      alert("Por favor, escribe tu nombre completo como firma digital para formalizar el documento.");
+      return;
+    }
 
-    alert(
-      `¡Contrato firmado digitalmente! La solicitud por $${montoSolicitado} bajo garantía de "${objetoEmpeño}" ha sido enviada a revisión legal.`
-    );
+    setLoading(true);
 
-    limpiarFormulario();
+    try {
+      // 🛡️ PAQUETE EXACTO: Calibrado bit a bit con las columnas de tu base de datos
+      const paqueteSupabase = {
+        nombres: nombreUsuario,
+        monto_solicitado: parseFloat(montoSolicitado),
+        cuotas_a_pagar: parseInt(cuotas, 10),
+        motivo_del_prestamo: motivo.trim(),
+        salario_del_empleado: salarioEmpleado,
+        antiguedad_del_empleado: antiguedadEmpleado,
+        puesto_del_empleado: puestoEmpleado,
+        valor_estimado: parseFloat(valorEstimado),
+        estado_del_objeto: estadoObjeto,
+        objeto_garantia: objetoEmpeño.trim(),
+        terminos_y_condiciones: aceptaTerminos,
+        firma_digital: firmaDigital.trim(),
+        estatus_general: "Pendiente"
+      };
+
+      console.log("🚀 Enviando paquete a Supabase:", paqueteSupabase);
+
+      // Inserción directa en tu tabla aplanada
+      const { data, error } = await supabase
+        .from("poe_prestamos")
+        .insert([paqueteSupabase])
+        .select()
+        .single();
+
+      if (error) {
+        console.error("❌ Error devuelto por Supabase:", error);
+        alert(`Ocurrió un error al guardar en la base de datos:\n\n${error.message}`);
+        setLoading(false);
+        return;
+      }
+
+      console.log("✅ ¡Registro guardado exitosamente en la nube!", data);
+
+      // Sincronización optimista con App.jsx
+      if (alProcesarSolicitud) {
+        alProcesarSolicitud({
+          monto: parseFloat(montoSolicitado),
+          cuotas: parseInt(cuotas, 10),
+          puesto: puestoEmpleado,
+          garantia: {
+            objeto: objetoEmpeño.trim(),
+            valor: parseFloat(valorEstimado),
+            estado: estadoObjeto
+          }
+        });
+      }
+
+      alert(`¡Contrato firmado y registrado con éxito en Supabase!\n\nLa solicitud por $${parseFloat(montoSolicitado).toLocaleString()} bajo garantía de "${objetoEmpeño}" ha sido enviada a auditoría legal.`);
+      limpiarFormulario();
+
+    } catch (error) {
+      console.error("❌ Error inesperado de ejecución:", error);
+      alert("Ocurrió un error de red o de ejecución al intentar conectar con Supabase.");
+    } finally {
+      setLoading(false);
+    }
   };
 
   return (
@@ -128,15 +183,22 @@ const Usuario = ({ alIrADashboard, datosUsuario, alProcesarSolicitud }) => {
       <div className="flex-1 flex items-center justify-center p-4 sm:p-6 md:p-10 z-10">
         <div className="w-full max-w-2xl bg-white rounded-2xl shadow-2xl border border-slate-200 overflow-hidden transition-all duration-300">
           
-          {/* Encabezado de la Tarjeta */}
-          <div className="bg-gradient-to-r from-emerald-700 to-slate-900 p-6 text-white relative">
-            <div className="absolute top-4 right-4 w-8 h-8 bg-white/10 rounded-lg flex items-center justify-center">
-              <span className="text-white text-lg">✳</span>
+          {/* Encabezado de la Tarjeta con Botón de Cierre */}
+          <div className="bg-gradient-to-r from-emerald-700 to-slate-900 p-6 text-white relative flex justify-between items-start">
+            <div>
+              <p className="text-xs font-semibold tracking-wider text-emerald-300 uppercase">
+                Garantía Prendaria y Corporativa — FinTech v2.5
+              </p>
+              <h2 className="text-2xl font-bold mt-1">Préstamos Orientados al Éxito</h2>
             </div>
-            <p className="text-xs font-semibold tracking-wider text-emerald-300 uppercase">
-              Garantía Prendaria y Corporativa — FinTech v2.5
-            </p>
-            <h2 className="text-2xl font-bold mt-1">Préstamos Orientados al Éxito</h2>
+            {onLogout && (
+              <button 
+                onClick={onLogout}
+                className="bg-slate-800/80 hover:bg-rose-900/80 text-slate-200 hover:text-white px-3 py-1.5 rounded-lg text-xs font-bold border border-slate-700 transition-colors shadow-sm"
+              >
+                Cerrar Sesión
+              </button>
+            )}
           </div>
 
           {/* VISTA 1: PANEL PRINCIPAL */}
@@ -144,20 +206,20 @@ const Usuario = ({ alIrADashboard, datosUsuario, alProcesarSolicitud }) => {
             <div className="p-8 space-y-6">
               <div className="border-b border-slate-100 pb-4">
                 <p className="text-xs text-slate-400 uppercase font-bold tracking-wider">Empleado / Cliente</p>
-                <h3 className="text-2xl font-bold text-slate-800 mt-1">{datosUsuario?.nombre}</h3>
-                <span className="text-xs text-slate-500 font-mono">ID de Cuenta: {datosUsuario?.codigoCliente}</span>
+                <h3 className="text-2xl font-bold text-slate-800 mt-1">{nombreUsuario}</h3>
+                <span className="text-xs text-slate-500 font-mono">ID / Cédula: {cedulaUsuario}</span>
               </div>
 
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                 <div className="bg-slate-50 p-5 rounded-xl border border-slate-100">
                   <p className="text-xs text-slate-400 font-bold uppercase tracking-wider">Deuda Activa</p>
-                  <p className="text-2xl font-black text-slate-900 mt-1">{datosUsuario?.prestamoActivo}</p>
+                  <p className="text-2xl font-black text-slate-900 mt-1">{datosUsuario?.prestamoActivo || "$0"}</p>
                 </div>
 
                 <div className="bg-slate-50 p-5 rounded-xl border border-slate-100 flex flex-col justify-between">
                   <p className="text-xs text-slate-400 font-bold uppercase tracking-wider">Línea de Crédito</p>
                   <span className={`self-start inline-flex items-center px-3 py-1 rounded-full text-xs font-bold mt-2 ${datosUsuario?.puedeSolicitar ? 'bg-emerald-100 text-emerald-800' : 'bg-rose-100 text-rose-800'}`}>
-                    ● {datosUsuario?.estado}
+                    ● {datosUsuario?.estado || "Disponible"}
                   </span>
                 </div>
               </div>
@@ -165,13 +227,13 @@ const Usuario = ({ alIrADashboard, datosUsuario, alProcesarSolicitud }) => {
               <div className="bg-emerald-50/60 border border-emerald-100 p-4 rounded-xl flex justify-between items-center">
                 <div>
                   <p className="text-xs text-emerald-900 font-bold uppercase tracking-wider">Estatus de Pagos</p>
-                  <p className="text-base font-semibold text-slate-800 mt-0.5">{datosUsuario?.proximoPago}</p>
+                  <p className="text-base font-semibold text-slate-800 mt-0.5">{datosUsuario?.proximoPago || "Sin pagos pendientes"}</p>
                 </div>
                 <span className="text-xs text-emerald-600 font-bold font-mono tracking-widest">P.O.E FINTECH</span>
               </div>
 
               <div className="pt-4 grid grid-cols-1 sm:grid-cols-2 gap-4">
-                {datosUsuario?.puedeSolicitar ? (
+                {datosUsuario?.puedeSolicitar !== false ? (
                   <button
                     onClick={() => setVistaActual('formulario')}
                     className="w-full bg-emerald-600 text-white font-bold py-4 rounded-xl hover:bg-emerald-700 transition-all active:scale-[0.99] shadow-lg shadow-emerald-600/20 text-center"
@@ -208,6 +270,8 @@ const Usuario = ({ alIrADashboard, datosUsuario, alProcesarSolicitud }) => {
                   <input
                     type="number"
                     required
+                    min="1"
+                    step="any"
                     value={montoSolicitado}
                     onChange={(e) => setMontoSolicitado(e.target.value)}
                     placeholder="Ej. 2500"
@@ -225,6 +289,7 @@ const Usuario = ({ alIrADashboard, datosUsuario, alProcesarSolicitud }) => {
                     <option value="6">6 Meses (Corto Plazo)</option>
                     <option value="12">12 Meses (Estándar)</option>
                     <option value="24">24 Meses (Plazo Extendido)</option>
+                    <option value="36">36 Meses (Largo Plazo)</option>
                   </select>
                 </div>
               </div>
@@ -264,10 +329,12 @@ const Usuario = ({ alIrADashboard, datosUsuario, alProcesarSolicitud }) => {
                     <input
                       type="number"
                       required
+                      min="1"
+                      step="any"
                       value={valorEstimado}
                       onChange={(e) => setValorEstimado(e.target.value)}
                       placeholder="Ej. 1800"
-                      className="w-full bg-white border border-slate-300 rounded-lg px-3 py-2 text-slate-800 outline-none focus:border-emerald-600 text-sm font-medium"
+                      className="w-full bg-white border border-slate-300 rounded-lg px-3 py-2 text-slate-800 outline-none focus:border-emerald-600 text-sm font-medium font-mono"
                     />
                   </div>
                 </div>
@@ -282,7 +349,7 @@ const Usuario = ({ alIrADashboard, datosUsuario, alProcesarSolicitud }) => {
                         onClick={() => setEstadoObjeto(estado)}
                         className={`py-2 px-3 text-xs font-bold capitalize rounded-lg border transition-all ${
                           estadoObjeto === estado
-                            ? "bg-emerald-600 text-white border-emerald-600"
+                            ? "bg-emerald-600 text-white border-emerald-600 shadow-sm"
                             : "bg-white text-slate-600 border-slate-200 hover:bg-slate-100"
                         }`}
                       >
@@ -330,7 +397,7 @@ const Usuario = ({ alIrADashboard, datosUsuario, alProcesarSolicitud }) => {
                 </label>
               </div>
 
-              {/* Botones de Control con Indicador de Color */}
+              {/* Botones de Control con Indicador de Color Visual */}
               <div className="pt-2 grid grid-cols-1 sm:grid-cols-2 gap-4">
                 <button
                   type="submit"
@@ -341,7 +408,6 @@ const Usuario = ({ alIrADashboard, datosUsuario, alProcesarSolicitud }) => {
                     : "bg-slate-300 text-slate-500 cursor-not-allowed"
                   }`}
                 >
-                  {/* EL BOTÓN DE COLOR SOLICITADO: Verde si es válido, Rojo intermitente/fijo si está incompleto */}
                   <span className={`w-2.5 h-2.5 rounded-full shadow-sm ${esFormularioValido ? "bg-emerald-400 animate-pulse" : "bg-rose-500"}`}></span>
                   {esFormularioValido ? "Generar Contrato Legal" : "Campos Incompletos"}
                 </button>
@@ -353,9 +419,9 @@ const Usuario = ({ alIrADashboard, datosUsuario, alProcesarSolicitud }) => {
             </form>
           )}
 
-          {/* VISTA 3: VISTA TRACERA / PANTALLA DE CONTRATO LEGAL PREMIUM */}
+          {/* VISTA 3: PANTALLA DE CONTRATO LEGAL PREMIUM */}
           {vistaActual === 'contrato' && (
-            <div className="p-8 space-y-6">
+            <div className="p-8 space-y-6 animate-fadeIn">
               <div className="bg-amber-50/60 p-6 border border-amber-200 rounded-xl font-serif text-sm text-slate-800 shadow-inner max-h-[45vh] overflow-y-auto custom-scrollbar">
                 <div className="text-center mb-6 border-b border-amber-900/20 pb-4">
                   <h3 className="text-lg font-bold uppercase tracking-widest text-amber-900">Contrato de Mutuo con Garantía Prendaria</h3>
@@ -363,13 +429,13 @@ const Usuario = ({ alIrADashboard, datosUsuario, alProcesarSolicitud }) => {
                 </div>
                 
                 <p className="mb-4 text-justify leading-relaxed">
-                  Conste por medio del presente documento vinculante, que por una parte la empresa <b>P.O.E Fintech S.A.</b> (en adelante, "El Acreedor") y por la otra el empleado contratado de forma activa, <b>{datosUsuario?.nombre || "Usuario POE"}</b>, celebran este contrato bajo los siguientes términos:
+                  Conste por medio del presente documento vinculante, que por una parte la empresa <b>P.O.E Fintech S.A.</b> (en adelante, "El Acreedor") y por la otra el empleado contratado de forma activa, <b>{nombreUsuario}</b> (identificado con el Nº <b>{cedulaUsuario}</b>), celebran este contrato bajo los siguientes términos:
                 </p>
                 <p className="mb-4 text-justify leading-relaxed">
-                  <b>PRIMERA (Monto y Retención):</b> El Acreedor desembolsará la suma exacta de <b>${montoSolicitado} USD</b>. El deudor acepta de forma explícita que las cuotas mensuales proporcionales al esquema de <b>{cuotas} meses</b> seleccionadas sean deducidas de manera automatizada de su esquema de compensación base (calculado bajo la tasa estándar corporativa sobre un estimado mensual de <b>${salarioEmpleado} USD</b>).
+                  <b>PRIMERA (Monto y Retención):</b> El Acreedor desembolsará la suma exacta de <b>${parseFloat(montoSolicitado || 0).toLocaleString()} USD</b>. El deudor acepta de forma explícita que las cuotas mensuales proporcionales al esquema de <b>{cuotas} meses</b> seleccionadas sean deducidas de manera automatizada de su esquema de compensación base (calculado bajo la tasa estándar corporativa sobre un estimado mensual de <b>${salarioEmpleado.toLocaleString()} USD</b> para el cargo de <b>{puestoEmpleado}</b>).
                 </p>
                 <p className="mb-4 text-justify leading-relaxed">
-                  <b>SEGUNDA (Garantía Ejecutable):</b> En señal de conformidad, el solicitante cede en garantía prendaria mobiliaria el objeto verificado como <b>"{objetoEmpeño}"</b> en estado <b>{estadoObjeto}</b>, con un valor estimado de mercado de <b>${valorEstimado} USD</b>. En caso de morosidad prolongada, el bien pasará a disposición de la junta administrativa legal.
+                  <b>SEGUNDA (Garantía Ejecutable):</b> En señal de conformidad, el solicitante cede en garantía prendaria mobiliaria el objeto verificado como <b>"{objetoEmpeño}"</b> en estado <b>{estadoObjeto}</b>, con un valor estimado de mercado de <b>${parseFloat(valorEstimado || 0).toLocaleString()} USD</b>. En caso de morosidad prolongada, el bien pasará a disposición de la junta administrativa legal.
                 </p>
 
                 <div className="mt-8 grid grid-cols-1 sm:grid-cols-2 gap-6 font-sans">
@@ -378,10 +444,11 @@ const Usuario = ({ alIrADashboard, datosUsuario, alProcesarSolicitud }) => {
                     <input 
                       type="text" 
                       required
-                      placeholder="Ej. Juan Pérez" 
+                      placeholder={`Ej. ${nombreUsuario}`} 
                       value={firmaDigital}
                       onChange={(e) => setFirmaDigital(e.target.value)}
-                      className="w-full border-b-2 border-slate-400 bg-transparent py-2 outline-none font-mono text-base text-slate-900 focus:border-emerald-600 transition-colors"
+                      disabled={loading}
+                      className="w-full border-b-2 border-slate-400 bg-transparent py-2 outline-none font-mono text-base text-slate-900 focus:border-emerald-600 transition-colors disabled:opacity-50"
                     />
                   </div>
                   <div className="space-y-2 opacity-60 text-[11px] font-mono text-slate-500 flex flex-col justify-end">
@@ -396,17 +463,22 @@ const Usuario = ({ alIrADashboard, datosUsuario, alProcesarSolicitud }) => {
                 <button 
                   type="button"
                   onClick={() => setVistaActual('formulario')} 
-                  className="bg-slate-200 text-slate-700 font-bold py-4 rounded-xl hover:bg-slate-300 transition-all active:scale-[0.99] text-center"
+                  disabled={loading}
+                  className="bg-slate-200 text-slate-700 font-bold py-4 rounded-xl hover:bg-slate-300 transition-all active:scale-[0.99] text-center disabled:opacity-50"
                 >
-                  Modificar Datos
+                  ← Modificar Datos
                 </button>
                 <button 
                   type="button"
                   onClick={handleFirmarYEnviar} 
-                  disabled={firmaDigital.trim().length < 3}
-                  className="bg-emerald-800 text-white font-bold py-4 rounded-xl disabled:opacity-40 disabled:cursor-not-allowed transition-all active:scale-[0.99] shadow-lg shadow-emerald-800/20 text-center"
+                  disabled={firmaDigital.trim().length < 3 || loading}
+                  className="bg-emerald-800 text-white font-bold py-4 rounded-xl disabled:opacity-40 disabled:cursor-not-allowed transition-all active:scale-[0.99] shadow-lg shadow-emerald-800/20 text-center flex items-center justify-center gap-2"
                 >
-                  ✍️ Firmar y Enviar Solicitud
+                  {loading ? (
+                    <span>⏳ Registrando en Nube...</span>
+                  ) : (
+                    <span>✍️ Firmar y Enviar Solicitud</span>
+                  )}
                 </button>
               </div>
             </div>

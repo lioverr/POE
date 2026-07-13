@@ -1,35 +1,67 @@
-import { useState } from "react";
-import Navbar from "../components/Navbar"; // Asegúrate de que la ruta sea correcta
+import { useState, useEffect } from "react";
+import { createClient } from "@supabase/supabase-js"; // Requerido para el truco de alta de usuarios
+import { supabase } from "../supabaseClient"; // Tu cliente principal de Supabase
+import Navbar from "../components/Navbar";
+
+// Traemos las credenciales del entorno para el cliente alterno de Auth
+const SUPABASE_URL = import.meta.env.VITE_SUPABASE_URL;
+const SUPABASE_ANON_KEY = import.meta.env.VITE_SUPABASE_ANON_KEY;
 
 const DashboardAdmin = ({ alCerrarSesion }) => {
-  // Estado para alternar entre pestañas
-  const [pestañaActiva, setPestañaActiva] = useState("prestamos"); // 'prestamos' o 'usuarios'
+  const [pestañaActiva, setPestañaActiva] = useState("prestamos");
+  const [loading, setLoading] = useState(false);
 
-  // ================= ESTADOS: PRESTAMOS (Mock Data) =================
-  const [historialEmpleados] = useState([
-    {
-      id: "EMP-001",
-      nombre: "Pedrito Gamer",
-      objeto: "Laptop ASUS ROG Strix",
-      valorEstimado: 1800,
-      montoPrestado: 1200,
-      cuotasTotales: 12,
-      cuotasPagadas: 8,
-      estado: "Al día",
-      fechaSolicitud: "10/01/2026"
-    },
-    {
-      id: "EMP-002",
-      nombre: "Gabriela Mendoza",
-      objeto: "Reloj Inteligente Garmin",
-      valorEstimado: 450,
-      montoPrestado: 200,
-      cuotasTotales: 6,
-      cuotasPagadas: 6,
-      estado: "Liquidado",
-      fechaSolicitud: "05/11/2025"
+  // ================= ESTADOS: PRÉSTAMOS REALES =================
+  const [historialEmpleados, setHistorialEmpleados] = useState([]);
+
+// ================= CORRECCIÓN EN DASHBOARD ADMIN =================
+  const cargarPrestamosYGarantias = async () => {
+    setLoading(true);
+    try {
+      // Hacemos la consulta usando tus nombres de columnas reales de poe_prestamos
+      const { data, error } = await supabase
+        .from("poe_prestamos")
+        .select(`
+          id_pres,
+          cantidad_a_recibir,
+          justificacion,
+          estado,
+          fecha_solicitud,
+          id_empleado,
+          poe_bienes_garantia (
+            nombre_objeto,
+            estado_objeto,
+            valor_objeto
+          ),
+          poe_cuotas (
+            numero_cuota,
+            monto_cuota,
+            estado
+          ),
+          poe_evaluacion (
+            es_apto,
+            observaciones
+          )
+        `)
+        .order("fecha_solicitud", { ascending: false });
+
+      if (error) throw error;
+      
+      console.log("✅ Datos cargados correctamente para el Admin:", data);
+      setHistorialEmpleados(data || []);
+      
+    } catch (error) {
+      console.error("Error al cargar préstamos en Admin:", error.message);
+    } finally {
+      setLoading(false);
     }
-  ]);
+  };
+
+  useEffect(() => {
+    if (pestañaActiva === "prestamos") {
+      cargarPrestamosYGarantias();
+    }
+  }, [pestañaActiva]);
 
   const getColorEstado = (estado) => {
     switch (estado) {
@@ -40,17 +72,11 @@ const DashboardAdmin = ({ alCerrarSesion }) => {
     }
   };
 
-  // ================= ESTADOS: CREACIÓN DE USUARIOS =================
+  // ================= ESTADOS Y LOGICA: GESTIÓN DE USUARIOS =================
   const [cuentasCreadas, setCuentasCreadas] = useState([]);
   const [nuevoUsuario, setNuevoUsuario] = useState({
-    nombre: "",
-    apellido: "",
-    cedula: "",
-    puesto: "",
-    añoIngreso: "",
-    sueldo: "",
-    correo: "",
-    contraseña: ""
+    nombre: "", apellido: "", cedula: "", puesto: "",
+    añoIngreso: "", sueldo: "", correo: "", contraseña: ""
   });
 
   const handleInputChange = (e) => {
@@ -58,44 +84,90 @@ const DashboardAdmin = ({ alCerrarSesion }) => {
     setNuevoUsuario({ ...nuevoUsuario, [name]: value });
   };
 
-  const handleCrearUsuario = (e) => {
+  const handleCrearUsuario = async (e) => {
     e.preventDefault();
-    // Agregamos el usuario a la lista temporal
-    setCuentasCreadas([...cuentasCreadas, nuevoUsuario]);
-    
-    // Limpiamos el formulario
-    setNuevoUsuario({
-      nombre: "", apellido: "", cedula: "", puesto: "",
-      añoIngreso: "", sueldo: "", correo: "", contraseña: ""
-    });
-    
-    alert("¡Usuario encolado con éxito! Recuerda exportar el Excel para guardar los datos.");
+    setLoading(true);
+
+    try {
+      // TRUCO PRO: Creamos un cliente aislado para evitar desloguear al Admin
+      const authAisladoClient = createClient(SUPABASE_URL, SUPABASE_ANON_KEY, {
+        auth: { persistSession: false }
+      });
+
+      // 1. Crear el usuario en la sección oculta de Autenticación de Supabase
+      const { data: authData, error: authError } = await authAisladoClient.auth.signUp({
+        email: nuevoUsuario.correo,
+        password: nuevoUsuario.contraseña
+      });
+
+      if (authError) throw authError;
+
+      const nuevoUUID = authData.user?.id;
+
+      if (nuevoUUID) {
+        // 2. Insertar en tu tabla limpia de 'perfiles'
+        const { error: perfilError } = await supabase
+          .from("perfiles")
+          .insert({
+            id: nuevoUUID,
+            nombre_completo: `${nuevoUsuario.nombre} ${nuevoUsuario.apellido}`,
+            rol: "empleado",
+            correo: nuevoUsuario.correo
+          });
+
+        if (perfilError) throw perfilError;
+
+        // 3. Insertar en tu tabla de datos laborales 'poe_empleado'
+        const { error: empleadoError } = await supabase
+          .from("poe_empleado")
+          .insert({
+            id_empleado: nuevoUUID,
+            cedula: nuevoUsuario.cedula,
+            cargo_empleado: nuevoUsuario.puesto,
+            anos_trabajados: parseInt(nuevoUsuario.añoIngreso) || 0,
+            salario: parseFloat(nuevoUsuario.sueldo) || 0
+          });
+
+        if (empleadoError) throw empleadoError;
+
+        // Agregamos a la lista visual de la derecha para control administrativo
+        setCuentasCreadas([...cuentasCreadas, nuevoUsuario]);
+        
+        // Limpiamos formulario
+        setNuevoUsuario({
+          nombre: "", apellido: "", cedula: "", puesto: "",
+          añoIngreso: "", sueldo: "", correo: "", contraseña: ""
+        });
+        
+        alert("¡Usuario registrado con éxito en la base de datos de Supabase!");
+      }
+    } catch (error) {
+      alert(`Error al registrar usuario: ${error.message}`);
+    } finally {
+      setLoading(false);
+    }
   };
 
-  // Función para exportar la tabla a formato CSV (Compatible con Excel)
+  // Función para exportar la tabla a formato CSV
   const handleExportarExcel = () => {
     if (cuentasCreadas.length === 0) {
-      alert("No hay usuarios nuevos para exportar.");
+      alert("No hay usuarios nuevos en esta sesión para exportar.");
       return;
     }
 
-    // Cabeceras del Excel
     const headers = ["Nombre", "Apellido", "Cedula", "Puesto", "Año de Ingreso", "Sueldo ($)", "Correo", "Contrasena"];
-    
-    // Convertir el array de objetos a formato CSV
     const csvContent = [
-      headers.join(","), // Fila de cabeceras
+      headers.join(","),
       ...cuentasCreadas.map(user => 
         `"${user.nombre}","${user.apellido}","${user.cedula}","${user.puesto}","${user.añoIngreso}","${user.sueldo}","${user.correo}","${user.contraseña}"`
       )
     ].join("\n");
 
-    // Crear el archivo descargable
     const blob = new Blob([csvContent], { type: "text/csv;charset=utf-8;" });
     const url = URL.createObjectURL(blob);
     const link = document.createElement("a");
     link.setAttribute("href", url);
-    link.setAttribute("download", "Nuevos_Usuarios_POE.csv"); // Formato CSV (Abre en Excel)
+    link.setAttribute("download", "Nuevos_Usuarios_POE.csv");
     document.body.appendChild(link);
     link.click();
     document.body.removeChild(link);
@@ -160,7 +232,6 @@ const DashboardAdmin = ({ alCerrarSesion }) => {
           <div className="bg-white rounded-2xl shadow-2xl overflow-hidden border border-slate-200">
             
             {pestañaActiva === "prestamos" ? (
-              // ================= PESTAÑA 1: PRÉSTAMOS =================
               <>
                 <div className="bg-slate-800 p-6 border-b border-slate-700">
                   <h2 className="text-xl font-bold text-white flex items-center gap-2">
@@ -170,66 +241,71 @@ const DashboardAdmin = ({ alCerrarSesion }) => {
                 </div>
 
                 <div className="overflow-x-auto">
-                  <table className="w-full text-left border-collapse">
-                    <thead>
-                      <tr className="bg-slate-50 border-b border-slate-200 text-xs uppercase tracking-wider text-slate-500 font-bold">
-                        <th className="p-4">ID / Nombre</th>
-                        <th className="p-4">Objeto en Garantía</th>
-                        <th className="p-4 text-right">Valor Est.</th>
-                        <th className="p-4 text-right">Monto Prestado</th>
-                        <th className="p-4 text-center">Cuotas (Pagadas/Total)</th>
-                        <th className="p-4">Estado</th>
-                      </tr>
-                    </thead>
-                    <tbody className="divide-y divide-slate-100">
-                      {historialEmpleados.map((empleado, index) => (
-                        <tr key={index} className="hover:bg-slate-50/50 transition-colors">
-                          <td className="p-4">
-                            <p className="text-sm font-bold text-slate-900">{empleado.nombre}</p>
-                            <p className="text-xs text-slate-500 font-mono">{empleado.id}</p>
-                          </td>
-                          <td className="p-4">
-                            <p className="text-sm font-semibold text-slate-800">{empleado.objeto}</p>
-                            <p className="text-xs text-slate-400">Sol: {empleado.fechaSolicitud}</p>
-                          </td>
-                          <td className="p-4 text-right text-sm font-medium text-slate-600">${empleado.valorEstimado}</td>
-                          <td className="p-4 text-right text-sm font-bold text-slate-900">${empleado.montoPrestado}</td>
-                          <td className="p-4">
-                            <div className="flex flex-col items-center gap-1">
-                              <span className="text-sm font-bold text-slate-700">
-                                {empleado.cuotasPagadas} <span className="text-slate-400 font-normal">/ {empleado.cuotasTotales}</span>
-                              </span>
-                              <div className="w-full max-w-[80px] h-1.5 bg-slate-200 rounded-full overflow-hidden">
-                                <div className="h-full bg-emerald-500" style={{ width: `${(empleado.cuotasPagadas / empleado.cuotasTotales) * 100}%` }}></div>
-                              </div>
-                            </div>
-                          </td>
-                          <td className="p-4">
-                            <span className={`inline-flex items-center px-2.5 py-1 rounded-full text-xs font-bold border ${getColorEstado(empleado.estado)}`}>
-                              {empleado.estado}
-                            </span>
-                          </td>
+                  {loading ? (
+                    <div className="text-center py-10 text-slate-500 font-bold">Cargando registros reales...</div>
+                  ) : historialEmpleados.length === 0 ? (
+                    <div className="text-center py-10 text-slate-400">No hay préstamos ni garantías registradas en la base de datos.</div>
+                  ) : (
+                    <table className="w-full text-left border-collapse">
+                      <thead>
+                        <tr className="bg-slate-50 border-b border-slate-200 text-xs uppercase tracking-wider text-slate-500 font-bold">
+                          <th className="p-4">Empleado</th>
+                          <th className="p-4">Objeto en Garantía</th>
+                          <th className="p-4 text-right">Valor Est.</th>
+                          <th className="p-4 text-right">Monto Prestado</th>
+                          <th className="p-4 text-center">Cuotas (Pagadas/Total)</th>
+                          <th className="p-4">Estado</th>
                         </tr>
-                      ))}
-                    </tbody>
-                  </table>
+                      </thead>
+                      <tbody className="divide-y divide-slate-100">
+                        {historialEmpleados.map((empleado, index) => (
+                          <tr key={index} className="hover:bg-slate-50/50 transition-colors">
+                            <td className="p-4">
+                              <p className="text-sm font-bold text-slate-900">{empleado.nombre}</p>
+                              <p className="text-xs text-slate-500 font-mono truncate max-w-[150px]">{empleado.id}</p>
+                            </td>
+                            <td className="p-4">
+                              <p className="text-sm font-semibold text-slate-800">{empleado.objeto}</p>
+                              <p className="text-xs text-slate-400">Aprobado: {empleado.fechaSolicitud}</p>
+                            </td>
+                            <td className="p-4 text-right text-sm font-medium text-slate-600">${empleado.valorEstimado}</td>
+                            <td className="p-4 text-right text-sm font-bold text-slate-900">${empleado.montoPrestado}</td>
+                            <td className="p-4">
+                              <div className="flex flex-col items-center gap-1">
+                                <span className="text-sm font-bold text-slate-700">
+                                  {empleado.cuotasPagadas} <span className="text-slate-400 font-normal">/ {empleado.cuotasTotales}</span>
+                                </span>
+                                <div className="w-full max-w-[80px] h-1.5 bg-slate-200 rounded-full overflow-hidden">
+                                  <div className="h-full bg-emerald-500" style={{ width: `${(empleado.cuotasPagadas / empleado.cuotasTotales) * 100}%` }}></div>
+                                </div>
+                              </div>
+                            </td>
+                            <td className="p-4">
+                              <span className={`inline-flex items-center px-2.5 py-1 rounded-full text-xs font-bold border ${getColorEstado(empleado.estado)}`}>
+                                {empleado.estado}
+                              </span>
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  )}
                 </div>
               </>
             ) : (
-              // ================= PESTAÑA 2: USUARIOS =================
               <>
                 <div className="bg-slate-800 p-6 border-b border-slate-700 flex justify-between items-center">
                   <div>
                     <h2 className="text-xl font-bold text-white flex items-center gap-2">
                       <span className="text-emerald-400">➕</span> Alta de Nuevos Empleados
                     </h2>
-                    <p className="text-slate-400 text-sm mt-1">Registra la información y expórtala a Excel (CSV).</p>
+                    <p className="text-slate-400 text-sm mt-1">Registra la información directamente en Supabase y guarda respaldo local.</p>
                   </div>
                   <button 
                     onClick={handleExportarExcel}
                     className="bg-emerald-600 hover:bg-emerald-500 text-white px-4 py-2 rounded-xl font-bold text-sm flex items-center gap-2 transition-all shadow-lg shadow-emerald-900/20"
                   >
-                    <span>📥</span> Exportar Excel
+                    <span>📥</span> Exportar Historial de Sesión
                   </button>
                 </div>
 
@@ -260,8 +336,8 @@ const DashboardAdmin = ({ alCerrarSesion }) => {
                           <input type="text" name="puesto" value={nuevoUsuario.puesto} onChange={handleInputChange} required className="w-full px-3 py-2 bg-white border border-slate-300 rounded-lg text-sm outline-none focus:border-emerald-500" />
                         </div>
                         <div className="space-y-1">
-                          <label className="text-xs font-bold text-slate-600">Año Ingreso</label>
-                          <input type="number" name="añoIngreso" value={nuevoUsuario.añoIngreso} onChange={handleInputChange} required placeholder="Ej. 2024" className="w-full px-3 py-2 bg-white border border-slate-300 rounded-lg text-sm outline-none focus:border-emerald-500" />
+                          <label className="text-xs font-bold text-slate-600">Años Trabajados</label>
+                          <input type="number" name="añoIngreso" value={nuevoUsuario.añoIngreso} onChange={handleInputChange} required placeholder="Ej. 2" className="w-full px-3 py-2 bg-white border border-slate-300 rounded-lg text-sm outline-none focus:border-emerald-500" />
                         </div>
                       </div>
 
@@ -280,21 +356,21 @@ const DashboardAdmin = ({ alCerrarSesion }) => {
                         <input type="text" name="contraseña" value={nuevoUsuario.contraseña} onChange={handleInputChange} required className="w-full px-3 py-2 bg-white border border-slate-300 rounded-lg text-sm outline-none focus:border-emerald-500" />
                       </div>
 
-                      <button type="submit" className="w-full bg-slate-900 text-white font-bold py-3 rounded-xl hover:bg-slate-800 transition-all mt-4 text-sm">
-                        Encolar Usuario
+                      <button type="submit" disabled={loading} className="w-full bg-slate-900 text-white font-bold py-3 rounded-xl hover:bg-slate-800 transition-all mt-4 text-sm disabled:bg-slate-600">
+                        {loading ? "Registrando..." : "Registrar e Insertar"}
                       </button>
                     </form>
                   </div>
 
-                  {/* Vista previa de los usuarios a exportar */}
+                  {/* Vista previa de los usuarios creados en la sesión actual */}
                   <div className="lg:col-span-2">
-                    <h3 className="text-sm font-bold text-slate-800 uppercase tracking-wider mb-4">Usuarios Listos para Exportar ({cuentasCreadas.length})</h3>
+                    <h3 className="text-sm font-bold text-slate-800 uppercase tracking-wider mb-4">Usuarios Creados esta Sesión ({cuentasCreadas.length})</h3>
                     
                     {cuentasCreadas.length === 0 ? (
                       <div className="w-full h-64 border-2 border-dashed border-slate-200 rounded-2xl flex flex-col items-center justify-center text-slate-400 bg-slate-50">
                         <span className="text-4xl mb-2">📋</span>
-                        <p className="font-medium text-sm">No hay usuarios encolados.</p>
-                        <p className="text-xs">Llena el formulario a la izquierda para agregar.</p>
+                        <p className="font-medium text-sm">No has creado usuarios en esta sesión.</p>
+                        <p className="text-xs">Usa el formulario para subirlos a Supabase en tiempo real.</p>
                       </div>
                     ) : (
                       <div className="border border-slate-200 rounded-xl overflow-hidden">
@@ -303,7 +379,7 @@ const DashboardAdmin = ({ alCerrarSesion }) => {
                             <thead className="bg-slate-100 sticky top-0">
                               <tr>
                                 <th className="p-3 font-bold text-slate-600 border-b border-slate-200">Empleado</th>
-                                <th className="p-3 font-bold text-slate-600 border-b border-slate-200">Puesto / Año</th>
+                                <th className="p-3 font-bold text-slate-600 border-b border-slate-200">Puesto / Años</th>
                                 <th className="p-3 font-bold text-slate-600 border-b border-slate-200">Sueldo</th>
                                 <th className="p-3 font-bold text-slate-600 border-b border-slate-200">Credenciales</th>
                               </tr>
@@ -317,7 +393,7 @@ const DashboardAdmin = ({ alCerrarSesion }) => {
                                   </td>
                                   <td className="p-3">
                                     <p className="text-slate-800">{u.puesto}</p>
-                                    <p className="text-xs text-slate-500">Ingreso: {u.añoIngreso}</p>
+                                    <p className="text-xs text-slate-500">Años: {u.añoIngreso}</p>
                                   </td>
                                   <td className="p-3 font-bold text-emerald-600">
                                     ${u.sueldo}
